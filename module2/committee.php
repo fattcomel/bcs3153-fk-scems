@@ -1,97 +1,129 @@
 <?php
 session_start();
-include('db.php');
+include('../config.php');
 
-// Check admin access
-if (!isset($_SESSION['role']) || $_SESSION['role'] != "Admin") {
-    echo "<script>alert('Access denied! Admin only.');</script>";
+// Fix 1: Case-insensitive check so 'admin' and 'Admin' both work
+$session_role = strtolower(trim($_SESSION['role'] ?? ''));
+if ($session_role !== 'admin') {
+    header('Location: ../module1/login.php?error=Access denied! Admin only.');
     exit();
 }
 
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
+$club_id = intval($_GET['id'] ?? 0);
+if ($club_id <= 0) {
+    header('Location: club.php');
+    exit();
+}
 
-if (!isset($_GET['id'])) die("Club ID Missing");
-$club_id = $_GET['id'];
+// Get club name using club_id and club_name
+$stmt = $conn->prepare("SELECT club_name FROM clubs WHERE club_id = ?");
+$stmt->bind_param("i", $club_id);
+$stmt->execute();
+$club_row = $stmt->get_result()->fetch_assoc();
+$stmt->close();
 
-// Get club name
-$club_name_query = "SELECT name FROM clubs WHERE id = '$club_id'";
-$club_name_result = mysqli_query($conn, $club_name_query);
-$club_name_data = mysqli_fetch_assoc($club_name_result);
-$club_name = $club_name_data['name'] ?? 'Unknown Club';
+if (!$club_row) {
+    header('Location: club.php');
+    exit();
+}
+$club_name = $club_row['club_name'];
 
-// Save member
+$error_msg = '';
+
+// Assign committee member
 if (isset($_POST['save'])) {
-    $user_id = mysqli_real_escape_string($conn, $_POST['user_id']);
-    $position = mysqli_real_escape_string($conn, $_POST['position']);
+    $user_id  = intval($_POST['user_id'] ?? 0);
+    $position = trim($_POST['position'] ?? '');
 
-    $user_query = "SELECT full_name, email FROM users WHERE id = '$user_id'";
-    $user_result = mysqli_query($conn, $user_query);
-    if (mysqli_num_rows($user_result) == 0) die("User not found.");
-    $user = mysqli_fetch_assoc($user_result);
-    $name = $user['full_name'];
-    $email = $user['email'];
+    if ($user_id <= 0 || $position === '') {
+        $error_msg = 'Please select a student and a position.';
+    } else {
+        $u_stmt = $conn->prepare("SELECT name, email FROM users WHERE user_id = ?");
+        $u_stmt->bind_param("i", $user_id);
+        $u_stmt->execute();
+        $user = $u_stmt->get_result()->fetch_assoc();
+        $u_stmt->close();
 
-    // Check duplicate
-    $check = "SELECT id FROM committee 
-              WHERE (club_id = '$club_id' AND user_id = '$user_id') 
-              OR (club_id = '$club_id' AND email = '$email' AND email IS NOT NULL)";
-    $check_result = mysqli_query($conn, $check);
-    if (mysqli_num_rows($check_result) > 0) {
-        echo "<script>alert('This user is already a committee member for this club.'); window.location.href='committee.php?id=$club_id';</script>";
-        exit();
-    }
+        if (!$user) {
+            $error_msg = 'User not found.';
+        } else {
+            $chk = $conn->prepare("SELECT id FROM committee WHERE club_id = ? AND user_id = ?");
+            $chk->bind_param("ii", $club_id, $user_id);
+            $chk->execute();
+            $exists = $chk->get_result()->num_rows > 0;
+            $chk->close();
 
-    $sql = "INSERT INTO committee (club_id, name, position, email, user_id) 
-            VALUES ('$club_id', '$name', '$position', '$email', '$user_id')";
-    if (!mysqli_query($conn, $sql)) die("Insert Error: " . mysqli_error($conn));
+            if ($exists) {
+                $error_msg = 'This student is already a committee member for this club.';
+            } else {
+                $ins = $conn->prepare("INSERT INTO committee (club_id, user_id, name, position, email) VALUES (?, ?, ?, ?, ?)");
+                $ins->bind_param("iisss", $club_id, $user_id, $user['name'], $position, $user['email']);
+                $ins->execute();
+                $ins->close();
 
-    $update_role = "UPDATE users SET role = 'Committee' WHERE id = '$user_id'";
-    mysqli_query($conn, $update_role);
+                $upd = $conn->prepare("UPDATE users SET role = 'committee' WHERE user_id = ? AND LOWER(role) = 'student'");
+                $upd->bind_param("i", $user_id);
+                $upd->execute();
+                $upd->close();
 
-    header("Location: committee.php?id=" . $club_id . "&success=added");
-    exit();
-}
-
-// Delete member
-if (isset($_GET['delete'])) {
-    $delete_id = mysqli_real_escape_string($conn, $_GET['delete']);
-    $del_query = "SELECT user_id, email FROM committee WHERE id = '$delete_id' AND club_id = '$club_id'";
-    $del_result = mysqli_query($conn, $del_query);
-    if ($del_row = mysqli_fetch_assoc($del_result)) {
-        $user_id = $del_row['user_id'];
-        $email = $del_row['email'];
-        $delete_sql = "DELETE FROM committee WHERE id = '$delete_id' AND club_id = '$club_id'";
-        if (mysqli_query($conn, $delete_sql)) {
-            $check_other = "SELECT id FROM committee WHERE user_id = '$user_id' OR (email = '$email' AND email IS NOT NULL)";
-            $other_result = mysqli_query($conn, $check_other);
-            if (mysqli_num_rows($other_result) == 0) {
-                $revert_role = "UPDATE users SET role = 'Undergraduate' WHERE id = '$user_id'";
-                mysqli_query($conn, $revert_role);
+                header("Location: committee.php?id=" . $club_id . "&success=added");
+                exit();
             }
-            header("Location: committee.php?id=" . $club_id . "&success=deleted");
-            exit();
         }
     }
 }
 
-$success_msg = isset($_GET['success']) ? $_GET['success'] : '';
+// Delete committee member
+if (isset($_GET['delete'])) {
+    $delete_id = intval($_GET['delete']);
+    $del_stmt = $conn->prepare("SELECT user_id FROM committee WHERE id = ? AND club_id = ?");
+    $del_stmt->bind_param("ii", $delete_id, $club_id);
+    $del_stmt->execute();
+    $del_row = $del_stmt->get_result()->fetch_assoc();
+    $del_stmt->close();
 
-// Get eligible students
-$students_query = "SELECT u.id, u.full_name, u.email 
-                   FROM users u
-                   INNER JOIN club_members cm ON u.id = cm.user_id
-                   WHERE u.role IN ('Undergraduate', 'Postgraduate')
-                   AND cm.club_id = '$club_id'
-                   AND u.id NOT IN (
-                       SELECT user_id FROM committee WHERE club_id = '$club_id' AND user_id IS NOT NULL
-                   )
-                   AND (u.email NOT IN (
-                       SELECT email FROM committee WHERE club_id = '$club_id'
-                   ) OR u.email IS NULL)
-                   ORDER BY u.full_name ASC";
-$students_result = mysqli_query($conn, $students_query);
-if (!$students_result) die("Query Error: " . mysqli_error($conn));
+    if ($del_row) {
+        $target_uid = intval($del_row['user_id']);
+        $d_exec = $conn->prepare("DELETE FROM committee WHERE id = ? AND club_id = ?");
+        $d_exec->bind_param("ii", $delete_id, $club_id);
+        $d_exec->execute();
+        $d_exec->close();
+
+        if ($target_uid > 0) {
+            $chk_other = $conn->prepare("SELECT id FROM committee WHERE user_id = ?");
+            $chk_other->bind_param("i", $target_uid);
+            $chk_other->execute();
+            $still_comm = $chk_other->get_result()->num_rows > 0;
+            $chk_other->close();
+
+            if (!$still_comm) {
+                $rev = $conn->prepare("UPDATE users SET role = 'student' WHERE user_id = ? AND LOWER(role) = 'committee'");
+                $rev->bind_param("i", $target_uid);
+                $rev->execute();
+                $rev->close();
+            }
+        }
+
+        header("Location: committee.php?id=" . $club_id . "&success=deleted");
+        exit();
+    }
+}
+
+$success_msg = $_GET['success'] ?? '';
+
+// Get students who are members of this club (or all students if none joined yet)
+$students_stmt = $conn->prepare("
+    SELECT u.user_id, u.name, u.email
+    FROM users u
+    WHERE LOWER(u.role) IN ('student', 'committee')
+      AND u.user_id NOT IN (
+          SELECT user_id FROM committee WHERE club_id = ? AND user_id IS NOT NULL
+      )
+    ORDER BY u.name ASC
+");
+$students_stmt->bind_param("i", $club_id);
+$students_stmt->execute();
+$students_result = $students_stmt->get_result();
 ?>
 
 <!DOCTYPE html>
@@ -99,8 +131,8 @@ if (!$students_result) die("Query Error: " . mysqli_error($conn));
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Committee Management - FK SCEMS</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <title>Committee Management | FK SCEMS</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -129,48 +161,8 @@ if (!$students_result) die("Query Error: " . mysqli_error($conn));
         .system-name { font-weight: 900; font-size: 1.8rem; letter-spacing: -0.5px; }
         .header-right { display: flex; align-items: center; gap: 25px; }
         .icon-btn { font-size: 1.4rem; color: #333; cursor: pointer; }
-        .admin-pill {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 6px 18px 6px 6px;
-            border: 1px solid #e2e8f0;
-            border-radius: 50px;
-            background: white;
-            font-weight: 900;
-            font-size: 0.9rem;
-            cursor: pointer;
-        }
         .avatar-circle { width: 38px; height: 38px; background: #000; border-radius: 50%; color: #fff; display: flex; align-items: center; justify-content: center; }
         .dashboard-container { display: flex; flex: 1; overflow: hidden; }
-        .sidebar {
-            width: 320px;
-            background: rgba(255,255,255,0.8);
-            border-right: 3px solid #000;
-            display: flex;
-            flex-direction: column;
-        }
-        .sidebar-brand { padding: 40px 30px; font-weight: 900; font-size: 1.6rem; text-transform: uppercase; }
-        .nav-menu { list-style: none; padding: 0; margin: 0; }
-        .nav-link {
-            display: flex;
-            align-items: center;
-            gap: 20px;
-            padding: 25px 30px;
-            text-decoration: none;
-            color: #000;
-            font-weight: 900;
-            font-size: 1.1rem;
-            text-transform: uppercase;
-            border-top: 3px solid #000;
-            transition: 0.2s;
-        }
-        .nav-link i { width: 25px; text-align: center; font-size: 1.3rem; }
-        .nav-link:hover { background: #f0f0f0; }
-        .nav-link.active { background: #e5e7eb; }
-        .logout-link { border-bottom: 3px solid #000; }
-        .logout-link .nav-link { color: #dc2626; }
-        .logout-link .nav-link:hover { background: #fee2e2; }
         .main-content { flex: 1; padding: 60px; overflow-y: auto; }
         .page-title { font-size: 2.5rem; font-weight: 900; margin: 0; color: #000; }
         .breadcrumb { font-weight: 800; font-size: 0.85rem; color: #000; margin: 10px 0; }
@@ -197,86 +189,38 @@ if (!$students_result) die("Query Error: " . mysqli_error($conn));
             font-weight: 700;
         }
         .form-group { margin-bottom: 20px; }
-        label { display: block; margin-bottom: 8px; color: #000; font-weight: 700; }
+        label { display: block; margin-bottom: 8px; color: #000; font-weight: 900; text-transform: uppercase; font-size: 0.85rem; }
         .form-control {
             width: 100%;
             padding: 12px 16px;
             border: 2px solid #000;
             font-size: 14px;
-            background: rgba(255,255,255,0.8);
-            box-sizing: border-box;
-            font-weight: 600;
-            max-width: 100%;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            white-space: nowrap;
+            background: rgba(255,255,255,0.85);
+            font-weight: 700;
         }
-        .form-control option {
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-            max-width: 100%;
-        }
-        .form-control:focus { outline: none; border-color: #005596; }
         .btn {
-            display: inline-block;
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
             padding: 12px 24px;
             background: #000;
             color: white;
             text-decoration: none;
-            border: none;
-            border-radius: 0;
+            border: 2px solid #000;
             cursor: pointer;
             font-size: 14px;
             font-weight: 900;
             text-transform: uppercase;
-            transition: background 0.3s ease;
         }
         .btn:hover { background: #333; }
-        .btn-primary { background: #000; color: white; }
-        .btn-primary:hover { background: #333; }
-        .btn-secondary { background: white; color: #000; border: 2px solid #000; }
-        .btn-secondary:hover { background: #f0f0f0; }
-        .table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 20px;
-            table-layout: fixed;
-        }
-        .table th, .table td {
-            padding: 15px;
-            border-bottom: 2px solid rgba(0,0,0,0.2);
-            font-weight: 700;
-            word-break: break-word;
-        }
-        .table th {
-            background: #000;
-            color: white;
-            font-weight: 900;
-            text-transform: uppercase;
-            font-size: 0.8rem;
-            text-align: left;
-        }
-        .table tr:hover td { background: rgba(0,0,0,0.05); }
-        .table th:nth-child(1) { width: 5%; }
-        .table th:nth-child(2) { width: 25%; }
-        .table th:nth-child(3) { width: 20%; }
-        .table th:nth-child(4) { width: 25%; }
-        .table th:nth-child(5) { width: 10%; }
-        .table th:nth-child(6) { width: 15%; }
-        .action-link {
-            color: #dc2626;
-            text-decoration: none;
-            font-weight: 900;
-            text-transform: uppercase;
-            font-size: 0.75rem;
-            padding: 6px 12px;
-            border: 2px solid #dc2626;
-            display: inline-block;
-            transition: all 0.2s ease;
-        }
+        .btn-secondary { background: white; color: #000; }
+        .table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+        .table th, .table td { padding: 14px; border-bottom: 2px solid rgba(0,0,0,0.2); font-weight: 700; text-align: left; }
+        .table th { background: #000; color: white; font-weight: 900; text-transform: uppercase; font-size: 0.8rem; }
+        .action-link { color: #dc2626; text-decoration: none; font-weight: 900; text-transform: uppercase; font-size: 0.75rem; padding: 6px 12px; border: 2px solid #dc2626; display: inline-block; background: #fff; }
         .action-link:hover { background: #dc2626; color: white; }
-        .button-group { margin-top: 20px; display: flex; gap: 10px; flex-wrap: wrap; }
+        .button-group { margin-top: 25px; display: flex; gap: 12px; flex-wrap: wrap; }
+
         .success-msg {
             background: #22c55e;
             color: white;
@@ -284,14 +228,23 @@ if (!$students_result) die("Query Error: " . mysqli_error($conn));
             margin-bottom: 20px;
             font-weight: 700;
             border: 2px solid #000;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            transition: opacity 0.4s ease;
         }
-        .empty-row td { text-align: center; padding: 40px; color: #666; font-weight: 700; }
-        @media (max-width: 768px) {
-            .sidebar { width: 200px; }
-            .main-content { padding: 20px; }
-            .table th, .table td { padding: 10px; font-size: 12px; }
-            .page-title { font-size: 1.8rem; }
-        }
+
+        .close-alert {
+            background: none;
+            border: none;
+            color: white;
+            font-size: 1.3rem;
+            font-weight: 900;
+            cursor: pointer;
+            line-height: 1;
+        }        
+        .error-msg { background: #fee2e2; color: #991b1b; padding: 15px 20px; margin-bottom: 20px; font-weight: 700; border: 2px solid #dc2626; }
+        .empty-row td { text-align: center; padding: 40px; color: #666; }
     </style>
 </head>
 <body>
@@ -309,35 +262,38 @@ if (!$students_result) die("Query Error: " . mysqli_error($conn));
         <div class="card">
             <h2>Committee Management</h2>
             <div class="club-info">
-                <i class="fa-solid fa-building"></i> Club: <?= htmlspecialchars($club_name); ?> (ID: <?= htmlspecialchars($club_id); ?>)
+                <i class="fa-solid fa-building"></i> Club: <?= htmlspecialchars($club_name); ?> (ID: <?= $club_id; ?>)
             </div>
 
-            <?php if ($success_msg == 'added'): ?>
-                <div class="success-msg"><i class="fa-solid fa-check-circle"></i> Committee member added successfully!</div>
-            <?php elseif ($success_msg == 'deleted'): ?>
-                <div class="success-msg"><i class="fa-solid fa-check-circle"></i> Committee member deleted successfully!</div>
+            <?php if (in_array($success_msg, ['added', 'updated', 'deleted'])): ?>
+                <div class="success-msg" id="successAlert">
+                    <span>
+                        <i class="fa-solid fa-check-circle"></i>
+                        <?php
+                        if ($success_msg === 'added') echo 'Committee member added successfully!';
+                        elseif ($success_msg === 'updated') echo 'Committee role updated successfully!';
+                        elseif ($success_msg === 'deleted') echo 'Committee member deleted successfully!';
+                        ?>
+                    </span>
+                    <button type="button" class="close-alert" onclick="closeSuccessAlert()">&times;</button>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($error_msg !== ''): ?>
+                <div class="error-msg"><i class="fa-solid fa-circle-exclamation"></i> <?= htmlspecialchars($error_msg); ?></div>
             <?php endif; ?>
 
             <form method="POST">
                 <div class="form-group">
-                    <label><i class="fa-solid fa-user-graduate"></i> Select Student (Club Members Only)</label>
+                    <label><i class="fa-solid fa-user-graduate"></i> Select Student</label>
                     <select name="user_id" class="form-control" required>
                         <option value="">-- Choose a student --</option>
-                        <?php while ($student = mysqli_fetch_assoc($students_result)): 
-                            // Only display the student's name (no email)
-                            $display_name = strlen($student['full_name']) > 35 ? substr($student['full_name'], 0, 33) . '…' : $student['full_name'];
-                        ?>
-                            <option value="<?= $student['id']; ?>" title="<?= htmlspecialchars($student['full_name']); ?> (ID: <?= $student['id']; ?>)">
-                                <?= htmlspecialchars($display_name); ?>
+                        <?php while ($student = $students_result->fetch_assoc()): ?>
+                            <option value="<?= $student['user_id']; ?>">
+                                <?= htmlspecialchars($student['name']); ?> (<?= htmlspecialchars($student['email']); ?>)
                             </option>
                         <?php endwhile; ?>
                     </select>
-                    <?php if (mysqli_num_rows($students_result) == 0): ?>
-                        <p style="color:#ef4444; font-weight:700; margin-top:8px;">
-                            <i class="fa-solid fa-exclamation-circle"></i> No eligible students found. 
-                            Only students who have joined this club can be assigned as committee.
-                        </p>
-                    <?php endif; ?>
                 </div>
 
                 <div class="form-group">
@@ -348,16 +304,13 @@ if (!$students_result) die("Query Error: " . mysqli_error($conn));
                         <option value="Vice President">Vice President</option>
                         <option value="Secretary">Secretary</option>
                         <option value="Treasurer">Treasurer</option>
-
                     </select>
                 </div>
 
-                <button type="submit" name="save" class="btn btn-primary">
+                <button type="submit" name="save" class="btn">
                     <i class="fa-solid fa-plus"></i> Assign as Committee
                 </button>
             </form>
-
-            <br><br>
 
             <table class="table">
                 <thead>
@@ -372,40 +325,65 @@ if (!$students_result) die("Query Error: " . mysqli_error($conn));
                 </thead>
                 <tbody>
                     <?php
-                    $result = mysqli_query($conn, "SELECT * FROM committee WHERE club_id='$club_id' ORDER BY id DESC");
-                    if (mysqli_num_rows($result) > 0) {
+                    $c_stmt = $conn->prepare("SELECT * FROM committee WHERE club_id = ? ORDER BY id DESC");
+                    $c_stmt->bind_param("i", $club_id);
+                    $c_stmt->execute();
+                    $c_res = $c_stmt->get_result();
+
+                    if ($c_res->num_rows > 0):
                         $no = 1;
-                        while ($row = mysqli_fetch_assoc($result)) { ?>
-                            <tr>
-                                <td><?= $no++; ?></td>
-                                <td><?= htmlspecialchars($row['name']); ?></td>
-                                <td><?= htmlspecialchars($row['position']); ?></td>
-                                <td><?= htmlspecialchars($row['email'] ?? '(No email)'); ?></td>
-                                <td><?= htmlspecialchars($row['user_id'] ?? 'N/A'); ?></td>
-                                <td>
-                                    <a href="committee.php?id=<?= $club_id; ?>&delete=<?= $row['id']; ?>" class="action-link"
-                                       onclick="return confirm('Delete this member?')">
-                                        <i class="fa-solid fa-trash"></i> Delete
-                                    </a>
-                                </td>
-                            </tr>
-                        <?php }
-                    } else { ?>
-                        <tr><td colspan="6" class="empty-row">
-                            <i class="fa-solid fa-users" style="font-size: 2rem; display: block; margin-bottom: 10px;"></i>
-                            No committee members found for this club.
-                        </td></tr>
-                    <?php } ?>
+                        while ($row = $c_res->fetch_assoc()):
+                    ?>
+                        <tr>
+                            <td><?= $no++; ?></td>
+                            <td><?= htmlspecialchars($row['name']); ?></td>
+                            <td><?= htmlspecialchars($row['position']); ?></td>
+                            <td><?= htmlspecialchars($row['email'] ?? 'N/A'); ?></td>
+                            <td><?= htmlspecialchars($row['user_id'] ?? 'N/A'); ?></td>
+                            <td>
+                                <a href="committee.php?id=<?= $club_id; ?>&delete=<?= $row['id']; ?>" class="action-link"
+                                   onclick="return confirm('Delete this member?')">
+                                    <i class="fa-solid fa-trash"></i> Delete
+                                </a>
+                            </td>
+                        </tr>
+                    <?php
+                        endwhile;
+                    else:
+                    ?>
+                        <tr class="empty-row">
+                            <td colspan="6">No committee members found for this club.</td>
+                        </tr>
+                    <?php endif; $c_stmt->close(); ?>
                 </tbody>
             </table>
 
             <div class="button-group">
                 <a href="club.php" class="btn btn-secondary"><i class="fa-solid fa-arrow-left"></i> Back to Clubs</a>
-                <a href="club_details.php?id=<?= $club_id; ?>" class="btn btn-primary">Next: Club Details <i class="fa-solid fa-arrow-right"></i></a>
             </div>
         </div>
     </main>
 </div>
+<script>
+function closeSuccessAlert() {
+    const alertBox = document.getElementById('successAlert');
+    if (alertBox) {
+        alertBox.style.opacity = '0';
+        setTimeout(() => alertBox.remove(), 400);
+    }
+    if (window.history.replaceState) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('success');
+        window.history.replaceState({}, '', url.toString());
+    }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+    if (document.getElementById('successAlert')) {
+        setTimeout(closeSuccessAlert, 3500);
+    }
+});
+</script>
 
 </body>
 </html>

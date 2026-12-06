@@ -449,7 +449,7 @@ $success_msg = $_GET['success'] ?? '';
             <p class="breadcrumb">DASHBOARD / CLUB MANAGEMENT</p>
             <hr class="title-separator">
 
-            <!-- Success Message -->
+            <!-- Success Message - Before  
             <?php if ($success_msg == 'added'): ?>
                 <div class="success">
                     <i class="fa-solid fa-check-circle"></i> Club added successfully!
@@ -463,7 +463,22 @@ $success_msg = $_GET['success'] ?? '';
                     <i class="fa-solid fa-check-circle"></i> Club deleted successfully!
                 </div>
             <?php endif; ?>
+            -->
 
+            <!-- After-->
+            <?php if (in_array($success_msg, ['added', 'updated', 'deleted'])): ?>
+                <div class="success" id="successAlert">
+                    <span>
+                        <i class="fa-solid fa-check-circle"></i>
+                        <?php
+                        if ($success_msg === 'added') echo 'Club added successfully!';
+                        elseif ($success_msg === 'updated') echo 'Club updated successfully!';
+                        elseif ($success_msg === 'deleted') echo 'Club deleted successfully!';
+                        ?>
+                    </span>
+                    <button type="button" class="close-alert" onclick="closeSuccessAlert()">&times;</button>
+                </div>
+            <?php endif; ?>
             <!-- Actions Bar -->
             <div class="actions">
                 <a href="add_club.php" class="btn-add">
@@ -569,6 +584,23 @@ $success_msg = $_GET['success'] ?? '';
                 }
             }
         }
+        function closeSuccessAlert() {
+            const alertBox = document.getElementById('successAlert');
+            if (alertBox) {
+                alertBox.style.opacity = '0';
+                setTimeout(() => alertBox.remove(), 400);
+            }
+            if (window.history.replaceState) {
+                const cleanUrl = window.location.protocol + "//" + window.location.host + window.location.pathname;
+                window.history.replaceState({ path: cleanUrl }, '', cleanUrl);
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            if (document.getElementById('successAlert')) {
+                setTimeout(closeSuccessAlert, 3500);
+        }
+    });
     </script>
 
 </body>
